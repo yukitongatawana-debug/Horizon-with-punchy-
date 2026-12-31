@@ -1,0 +1,65 @@
+name: Horizon punch APK
+on: workflow_dispatch
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      HORIZON_TELEMETRY_URL: 'off'
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: Vasysik/horizon-android
+          ref: fa548eb7abe91c194d3780e4580b9746323cd606
+      - name: Add punch animation
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          fp = Path('crates/horizon-client/src/first_person.rs')
+          fp.write_text(fp.read_text() + '''
+          /// Our own bare-hand jab: pull back, drive to the centre, hold, return.
+          pub fn punch_arm_pose(left: bool, inverse_height: f32, attack: f32) -> glam::Mat4 {
+              let f = if left { -1.0 } else { 1.0 };
+              let ease = |x: f32| { let x = x.clamp(0.0, 1.0); x * x * (3.0 - 2.0 * x) };
+              let back = (ease(attack / 0.15) - ease((attack - 0.15) / 0.15)).max(0.0);
+              let out = ease((attack - 0.15) / 0.25) * (1.0 - ease((attack - 0.55) / 0.45));
+              let jab = glam::Vec3::new(-f * 0.34 * out, 0.22 * out - 0.04 * back, 0.14 * back - 0.48 * out);
+              glam::Mat4::from_translation(jab) * player_arm_pose(left, inverse_height, 0.0)
+          }
+          ''')
+          g = Path('crates/horizon-client/src/game.rs')
+          s = g.read_text()
+          old = 'first_person::player_arm_pose(left, inverse_height, attack)'
+          assert s.count(old) == 1, 'upstream code changed'
+          g.write_text(s.replace(old, 'first_person::punch_arm_pose(left, inverse_height, attack)'))
+          PY
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.14'
+      - name: Install Android toolchain
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'platforms;android-35' 'build-tools;35.0.0' 'ndk;28.2.13676358'
+          rustup show
+          rustup target add aarch64-linux-android
+      - name: Prepare game data
+        run: python3 tools/android_prepare.py --java-home "$JAVA_HOME"
+      - name: Build APK
+        run: |
+          python3 tools/android_build.py --abi arm64-v8a --public --profile release \
+            --sdk "$ANDROID_HOME" --java-home "$JAVA_HOME_17_X64" --gradle "$(command -v gradle)" \
+            --ndk-version 28.2.13676358 --build-tools-version 35.0.0 \
+            --dev-build "punch.${GITHUB_RUN_NUMBER}" --dev-version-code "$((1000 + GITHUB_RUN_NUMBER))"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: horizon-punch-apk
+          path: .local/android/apk/arm64-v8a/horizon-android-public.apk
+          if-no-files-found: error
+          
